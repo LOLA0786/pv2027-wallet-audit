@@ -1,4 +1,7 @@
+import csv
 import json
+import subprocess
+import sys
 from pathlib import Path
 import pytest
 
@@ -46,8 +49,76 @@ def test_missing_history_marks_p2wpkh_unknown_but_keeps_taproot_visible():
     assert by_key["bbbb000000000000000000000000000000000000000000000000000000000002:1"]["exposure_status"] == "unknown"
 
 
+def test_partial_history_keeps_positive_evidence_and_marks_unfound_unknown():
+    snapshot, history = load_fixtures()
+    history["history_complete"] = False
+    result = audit_snapshot(snapshot, history)
+    by_key = {f"{r['txid']}:{r['vout']}": r for r in result["rows"]}
+
+    assert by_key["cccc000000000000000000000000000000000000000000000000000000000003:0"]["exposure_status"] == "revealed_in_prior_spend"
+    assert by_key["bbbb000000000000000000000000000000000000000000000000000000000002:1"]["exposure_status"] == "unknown"
+
+
 def test_duplicate_outpoint_raises():
     snapshot, history = load_fixtures()
     snapshot["utxos"].append(snapshot["utxos"][0])
     with pytest.raises(ValueError, match="Duplicate outpoint"):
         audit_snapshot(snapshot, history)
+
+
+@pytest.mark.parametrize("bad_amount", [-1, 1.5, True, "100"])
+def test_invalid_satoshi_amount_raises(bad_amount):
+    snapshot, history = load_fixtures()
+    snapshot["utxos"][0]["amount_sats"] = bad_amount
+    with pytest.raises(ValueError, match="Invalid satoshi amount"):
+        audit_snapshot(snapshot, history)
+
+
+def test_malformed_hex_raises():
+    snapshot, history = load_fixtures()
+    snapshot["utxos"][1]["pubkey_hash"] = "zzzz"
+    with pytest.raises(ValueError, match="Invalid pubkey_hash hex"):
+        audit_snapshot(snapshot, history)
+
+
+def test_uppercase_pubkey_hash_matches():
+    snapshot, history = load_fixtures()
+    snapshot["utxos"][2]["pubkey_hash"] = snapshot["utxos"][2]["pubkey_hash"].upper()
+    result = audit_snapshot(snapshot, history)
+    by_key = {f"{r['txid']}:{r['vout']}": r for r in result["rows"]}
+    assert by_key["cccc000000000000000000000000000000000000000000000000000000000003:0"]["exposure_status"] == "revealed_in_prior_spend"
+
+
+def test_empty_utxo_snapshot():
+    snapshot, history = load_fixtures()
+    snapshot["utxos"] = []
+    result = audit_snapshot(snapshot, history)
+    assert result["summary"]["utxo_count"] == 0
+    assert result["summary"]["total_sats"] == 0
+    assert result["rows"] == []
+
+
+def test_cli_end_to_end(tmp_path):
+    out_csv = tmp_path / "report.csv"
+    out_summary = tmp_path / "summary.json"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pv2027.cli",
+            "--snapshot",
+            str(FIXTURES / "utxo_snapshot.json"),
+            "--history",
+            str(FIXTURES / "spend_history.json"),
+            "--out-csv",
+            str(out_csv),
+            "--out-summary",
+            str(out_summary),
+        ],
+        check=True,
+    )
+    summary = json.loads(out_summary.read_text(encoding="utf-8"))
+    with out_csv.open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert summary["total_sats"] == 300000000
+    assert len(rows) == 4

@@ -10,8 +10,24 @@ STATUSES = (
 
 
 def hash160(pubkey_hex: str) -> str:
-    sha = hashlib.sha256(bytes.fromhex(pubkey_hex)).digest()
+    try:
+        raw = bytes.fromhex(pubkey_hex)
+    except ValueError as exc:
+        raise ValueError(f"Invalid public key hex: {pubkey_hex}") from exc
+    if len(raw) not in (33, 65):
+        raise ValueError(f"Unexpected public key byte length: {len(raw)}")
+    sha = hashlib.sha256(raw).digest()
     return hashlib.new("ripemd160", sha).hexdigest()
+
+
+def _validate_pubkey_hash(pk_hash: str, outpoint: str) -> str:
+    try:
+        raw = bytes.fromhex(pk_hash)
+    except ValueError as exc:
+        raise ValueError(f"Invalid pubkey_hash hex for {outpoint}") from exc
+    if len(raw) != 20:
+        raise ValueError(f"Expected 20-byte pubkey_hash for {outpoint}, got {len(raw)}")
+    return pk_hash.lower()
 
 
 def _index_revealed_keys(history: dict[str, Any] | None) -> dict[str, str]:
@@ -49,7 +65,7 @@ def audit_snapshot(
         seen.add(outpoint)
 
         amount_sats = utxo["amount_sats"]
-        if not isinstance(amount_sats, int) or amount_sats < 0:
+        if isinstance(amount_sats, bool) or not isinstance(amount_sats, int) or amount_sats < 0:
             raise ValueError(f"Invalid satoshi amount for {outpoint}")
         snapshot_total += amount_sats
 
@@ -59,8 +75,11 @@ def audit_snapshot(
             status = "visible_in_output"
             note = "Taproot output key is visible on-chain; hidden internal or script-path keys are not evaluated."
         elif script_type == "p2wpkh":
-            pk_hash = utxo.get("pubkey_hash", "").lower()
-            if pk_hash and pk_hash in revealed_map:
+            raw_hash = utxo.get("pubkey_hash", "")
+            if not raw_hash:
+                raise ValueError(f"Missing pubkey_hash for {outpoint}")
+            pk_hash = _validate_pubkey_hash(raw_hash, outpoint)
+            if pk_hash in revealed_map:
                 status = "revealed_in_prior_spend"
                 evidence_txid = revealed_map[pk_hash]
                 note = "Matching public key verified via HASH160 from prior spend."
