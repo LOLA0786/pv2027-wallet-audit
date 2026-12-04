@@ -9,6 +9,11 @@ STATUSES = (
 )
 
 
+def _hash160_bytes(raw: bytes) -> str:
+    sha = hashlib.sha256(raw).digest()
+    return hashlib.new("ripemd160", sha).hexdigest()
+
+
 def hash160(pubkey_hex: str) -> str:
     try:
         raw = bytes.fromhex(pubkey_hex)
@@ -16,18 +21,17 @@ def hash160(pubkey_hex: str) -> str:
         raise ValueError(f"Invalid public key hex: {pubkey_hex}") from exc
     if len(raw) not in (33, 65):
         raise ValueError(f"Unexpected public key byte length: {len(raw)}")
-    sha = hashlib.sha256(raw).digest()
-    return hashlib.new("ripemd160", sha).hexdigest()
+    return _hash160_bytes(raw)
 
 
-def _validate_pubkey_hash(pk_hash: str, outpoint: str) -> str:
+def _validate_hex_bytes(value: str, expected_len: int, field_name: str, outpoint: str) -> str:
     try:
-        raw = bytes.fromhex(pk_hash)
+        raw = bytes.fromhex(value)
     except ValueError as exc:
-        raise ValueError(f"Invalid pubkey_hash hex for {outpoint}") from exc
-    if len(raw) != 20:
-        raise ValueError(f"Expected 20-byte pubkey_hash for {outpoint}, got {len(raw)}")
-    return pk_hash.lower()
+        raise ValueError(f"Invalid {field_name} hex for {outpoint}") from exc
+    if len(raw) != expected_len:
+        raise ValueError(f"Expected {expected_len}-byte {field_name} for {outpoint}, got {len(raw)}")
+    return value.lower()
 
 
 def _index_revealed_keys(history: dict[str, Any] | None) -> dict[str, str]:
@@ -40,6 +44,23 @@ def _index_revealed_keys(history: dict[str, Any] | None) -> dict[str, str]:
     return revealed
 
 
+def _index_revealed_scripts(history: dict[str, Any] | None) -> tuple[dict[str, str], dict[str, str]]:
+    if not history:
+        return {}, {}
+    p2sh_map: dict[str, str] = {}
+    p2wsh_map: dict[str, str] = {}
+    for item in history.get("revealed_scripts", []):
+        try:
+            raw_script = bytes.fromhex(item["script_hex"])
+        except ValueError as exc:
+            raise ValueError(f"Invalid script_hex in revealed_scripts: {item['txid']}") from exc
+        if not raw_script:
+            raise ValueError(f"Empty script_hex in revealed_scripts: {item['txid']}")
+        p2sh_map.setdefault(_hash160_bytes(raw_script), item["txid"])
+        p2wsh_map.setdefault(hashlib.sha256(raw_script).hexdigest(), item["txid"])
+    return p2sh_map, p2wsh_map
+
+
 def audit_snapshot(
     snapshot: dict[str, Any],
     history: dict[str, Any] | None = None,
@@ -47,6 +68,7 @@ def audit_snapshot(
     utxos = snapshot.get("utxos", [])
     seen: set[str] = set()
     revealed_map = _index_revealed_keys(history)
+    p2sh_map, p2wsh_map = _index_revealed_scripts(history)
     history_complete = bool(history and history.get("history_complete") is True)
     history_scope = (
         history.get("history_scope", "unspecified") if history else "none_provided"
@@ -81,7 +103,7 @@ def audit_snapshot(
             raw_hash = utxo.get("pubkey_hash", "")
             if not raw_hash:
                 raise ValueError(f"Missing pubkey_hash for {outpoint}")
-            pk_hash = _validate_pubkey_hash(raw_hash, outpoint)
+            pk_hash = _validate_hex_bytes(raw_hash, 20, "pubkey_hash", outpoint)
             if pk_hash in revealed_map:
                 status = "revealed_in_prior_spend"
                 evidence_txid = revealed_map[pk_hash]
@@ -89,6 +111,36 @@ def audit_snapshot(
             elif history_complete:
                 status = "not_observed_in_scanned_history"
                 note = "No matching key disclosure observed in scanned history."
+            else:
+                status = "unknown"
+                note = "Spend history missing or incomplete."
+        elif script_type == "p2sh":
+            raw_hash = utxo.get("script_hash", "")
+            if not raw_hash:
+                raise ValueError(f"Missing script_hash for {outpoint}")
+            s_hash = _validate_hex_bytes(raw_hash, 20, "script_hash", outpoint)
+            if s_hash in p2sh_map:
+                status = "revealed_in_prior_spend"
+                evidence_txid = p2sh_map[s_hash]
+                note = "Matching P2SH redeem script verified via HASH160 from prior spend."
+            elif history_complete:
+                status = "not_observed_in_scanned_history"
+                note = "No matching P2SH redeem script disclosure observed in scanned history."
+            else:
+                status = "unknown"
+                note = "Spend history missing or incomplete."
+        elif script_type == "p2wsh":
+            raw_hash = utxo.get("script_hash", "")
+            if not raw_hash:
+                raise ValueError(f"Missing script_hash for {outpoint}")
+            s_hash = _validate_hex_bytes(raw_hash, 32, "script_hash", outpoint)
+            if s_hash in p2wsh_map:
+                status = "revealed_in_prior_spend"
+                evidence_txid = p2wsh_map[s_hash]
+                note = "Matching P2WSH witness script verified via SHA256 from prior spend."
+            elif history_complete:
+                status = "not_observed_in_scanned_history"
+                note = "No matching P2WSH witness script disclosure observed in scanned history."
             else:
                 status = "unknown"
                 note = "Spend history missing or incomplete."

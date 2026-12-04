@@ -160,3 +160,61 @@ def test_p2pkh_fresh_and_reused():
     by_key = {f"{r['txid']}:{r['vout']}": r for r in result["rows"]}
     assert by_key["2222000000000000000000000000000000000000000000000000000000000001:0"]["exposure_status"] == "not_observed_in_scanned_history"
     assert by_key["2222000000000000000000000000000000000000000000000000000000000002:0"]["exposure_status"] == "revealed_in_prior_spend"
+
+
+def test_p2sh_and_p2wsh_multisig_fresh_and_reused():
+    import hashlib
+
+    # Synthetic 2-of-2 multisig redeem/witness script bytes
+    script_hex = (
+        "52"
+        "210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+        "2102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+        "52ae"
+    )
+    raw = bytes.fromhex(script_hex)
+    p2sh_hash = hashlib.new("ripemd160", hashlib.sha256(raw).digest()).hexdigest()
+    p2wsh_hash = hashlib.sha256(raw).hexdigest()
+
+    snapshot, history = load_fixtures()
+    history["revealed_scripts"] = [
+        {"txid": "ffff000000000000000000000000000000000000000000000000000000000088", "script_hex": script_hex}
+    ]
+    snapshot["utxos"] = [
+        {
+            "txid": "3333000000000000000000000000000000000000000000000000000000000001",
+            "vout": 0,
+            "script_type": "p2sh",
+            "amount_sats": 10000000,
+            "script_hash": p2sh_hash,
+        },
+        {
+            "txid": "3333000000000000000000000000000000000000000000000000000000000002",
+            "vout": 0,
+            "script_type": "p2sh",
+            "amount_sats": 15000000,
+            "script_hash": "00" * 20,
+        },
+        {
+            "txid": "3333000000000000000000000000000000000000000000000000000000000003",
+            "vout": 0,
+            "script_type": "p2wsh",
+            "amount_sats": 20000000,
+            "script_hash": p2wsh_hash,
+        },
+        {
+            "txid": "3333000000000000000000000000000000000000000000000000000000000004",
+            "vout": 0,
+            "script_type": "p2wsh",
+            "amount_sats": 25000000,
+            "script_hash": "11" * 32,
+        },
+    ]
+
+    result = audit_snapshot(snapshot, history)
+    by_key = {f"{r['txid']}:{r['vout']}": r for r in result["rows"]}
+
+    assert by_key["3333000000000000000000000000000000000000000000000000000000000001:0"]["exposure_status"] == "revealed_in_prior_spend"
+    assert by_key["3333000000000000000000000000000000000000000000000000000000000002:0"]["exposure_status"] == "not_observed_in_scanned_history"
+    assert by_key["3333000000000000000000000000000000000000000000000000000000000003:0"]["exposure_status"] == "revealed_in_prior_spend"
+    assert by_key["3333000000000000000000000000000000000000000000000000000000000004:0"]["exposure_status"] == "not_observed_in_scanned_history"
