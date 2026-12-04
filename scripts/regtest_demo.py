@@ -64,25 +64,28 @@ def main() -> None:
         subprocess.run(bitcoind_cmd, check=True)
         wait_for_rpc(datadir)
 
-        wallet = "pv2027_demo"
-        cli(datadir, "createwallet", wallet)
-        miner_addr = cli(datadir, "getnewaddress", "", "bech32", wallet=wallet)
-        cli(datadir, "generatetoaddress", "101", miner_addr, wallet=wallet)
+        funder = "pv2027_funder"
+        audited = "pv2027_audited"
+        cli(datadir, "createwallet", funder)
+        cli(datadir, "createwallet", audited)
 
-        taproot_addr = cli(datadir, "getnewaddress", "", "bech32m", wallet=wallet)
-        fresh_p2wpkh = cli(datadir, "getnewaddress", "", "bech32", wallet=wallet)
-        reused_p2wpkh = cli(datadir, "getnewaddress", "", "bech32", wallet=wallet)
-        sink_addr = cli(datadir, "getnewaddress", "", "bech32", wallet=wallet)
+        miner_addr = cli(datadir, "getnewaddress", "", "bech32", wallet=funder)
+        cli(datadir, "generatetoaddress", "101", miner_addr, wallet=funder)
 
-        # Fund all three addresses
-        cli(datadir, "sendtoaddress", taproot_addr, "1.5", wallet=wallet)
-        cli(datadir, "sendtoaddress", fresh_p2wpkh, "0.5", wallet=wallet)
-        cli(datadir, "sendtoaddress", reused_p2wpkh, "1.0", wallet=wallet)
-        cli(datadir, "generatetoaddress", "1", miner_addr, wallet=wallet)
+        taproot_addr = cli(datadir, "getnewaddress", "", "bech32m", wallet=audited)
+        fresh_p2wpkh = cli(datadir, "getnewaddress", "", "bech32", wallet=audited)
+        reused_p2wpkh = cli(datadir, "getnewaddress", "", "bech32", wallet=audited)
+        sink_addr = cli(datadir, "getnewaddress", "", "bech32", wallet=funder)
 
-        # Spend from reused_p2wpkh to reveal its public key on-chain
+        # Funder funds all three audited addresses
+        cli(datadir, "sendtoaddress", taproot_addr, "1.5", wallet=funder)
+        cli(datadir, "sendtoaddress", fresh_p2wpkh, "0.5", wallet=funder)
+        cli(datadir, "sendtoaddress", reused_p2wpkh, "1.0", wallet=funder)
+        cli(datadir, "generatetoaddress", "1", miner_addr, wallet=funder)
+
+        # Audited wallet spends ONLY reused_p2wpkh to reveal its public key on-chain
         unspent = json.loads(
-            cli(datadir, "listunspent", "1", "9999999", json.dumps([reused_p2wpkh]), wallet=wallet)
+            cli(datadir, "listunspent", "1", "9999999", json.dumps([reused_p2wpkh]), wallet=audited)
         )
         utxo_to_spend = unspent[0]
         raw_tx = cli(
@@ -90,15 +93,15 @@ def main() -> None:
             "createrawtransaction",
             json.dumps([{"txid": utxo_to_spend["txid"], "vout": utxo_to_spend["vout"]}]),
             json.dumps([{sink_addr: 0.9999}]),
-            wallet=wallet,
+            wallet=audited,
         )
-        signed = json.loads(cli(datadir, "signrawtransactionwithwallet", raw_tx, wallet=wallet))
-        spend_txid = cli(datadir, "sendrawtransaction", signed["hex"], wallet=wallet)
-        cli(datadir, "generatetoaddress", "1", miner_addr, wallet=wallet)
+        signed = json.loads(cli(datadir, "signrawtransactionwithwallet", raw_tx, wallet=audited))
+        spend_txid = cli(datadir, "sendrawtransaction", signed["hex"], wallet=audited)
+        cli(datadir, "generatetoaddress", "1", miner_addr, wallet=funder)
 
-        # Re-fund reused_p2wpkh after its key was already revealed
-        cli(datadir, "sendtoaddress", reused_p2wpkh, "0.75", wallet=wallet)
-        cli(datadir, "generatetoaddress", "1", miner_addr, wallet=wallet)
+        # Funder re-funds reused_p2wpkh after its key was already revealed
+        cli(datadir, "sendtoaddress", reused_p2wpkh, "0.75", wallet=funder)
+        cli(datadir, "generatetoaddress", "1", miner_addr, wallet=funder)
 
         # Export UTXO snapshot via scantxoutset
         scan_objects = [
@@ -134,7 +137,6 @@ def main() -> None:
             "utxos": utxos,
         }
 
-        # Extract revealed public key from the P2WPKH witness stack [sig, pubkey]
         spend_tx = json.loads(cli(datadir, "getrawtransaction", spend_txid, "true"))
         revealed_pubkey = spend_tx["vin"][0]["txinwitness"][1]
         history = {
