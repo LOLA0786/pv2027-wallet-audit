@@ -122,3 +122,41 @@ def test_cli_end_to_end(tmp_path):
         rows = list(csv.DictReader(f))
     assert summary["total_sats"] == 300000000
     assert len(rows) == 4
+
+
+def test_p2pk_is_visible_even_without_history():
+    snapshot, _ = load_fixtures()
+    snapshot["utxos"] = [
+        {
+            "txid": "1111000000000000000000000000000000000000000000000000000000000001",
+            "vout": 0,
+            "script_type": "p2pk",
+            "amount_sats": 5000000000,
+        }
+    ]
+    result = audit_snapshot(snapshot, history=None)
+    assert result["rows"][0]["exposure_status"] == "visible_in_output"
+
+
+def test_p2pkh_fresh_and_reused():
+    snapshot, history = load_fixtures()
+    snapshot["utxos"] = [
+        {
+            "txid": "2222000000000000000000000000000000000000000000000000000000000001",
+            "vout": 0,
+            "script_type": "p2pkh",
+            "amount_sats": 10000000,
+            "pubkey_hash": "06afd46bcdfd22ef94ac122aa11f241244a37ecc",
+        },
+        {
+            "txid": "2222000000000000000000000000000000000000000000000000000000000002",
+            "vout": 0,
+            "script_type": "p2pkh",
+            "amount_sats": 20000000,
+            "pubkey_hash": "751e76e8199196d454941c45d1b3a323f1433bd6",
+        },
+    ]
+    result = audit_snapshot(snapshot, history)
+    by_key = {f"{r['txid']}:{r['vout']}": r for r in result["rows"]}
+    assert by_key["2222000000000000000000000000000000000000000000000000000000000001:0"]["exposure_status"] == "not_observed_in_scanned_history"
+    assert by_key["2222000000000000000000000000000000000000000000000000000000000002:0"]["exposure_status"] == "revealed_in_prior_spend"

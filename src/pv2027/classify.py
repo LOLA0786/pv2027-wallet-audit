@@ -74,7 +74,10 @@ def audit_snapshot(
         if script_type == "p2tr":
             status = "visible_in_output"
             note = "Taproot output key is visible on-chain; hidden internal or script-path keys are not evaluated."
-        elif script_type == "p2wpkh":
+        elif script_type == "p2pk":
+            status = "visible_in_output"
+            note = "P2PK output script exposes the public key directly on-chain."
+        elif script_type in ("p2wpkh", "p2pkh"):
             raw_hash = utxo.get("pubkey_hash", "")
             if not raw_hash:
                 raise ValueError(f"Missing pubkey_hash for {outpoint}")

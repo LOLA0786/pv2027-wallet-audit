@@ -42,6 +42,22 @@ def btc_to_sats(amount: float | str) -> int:
     return int((Decimal(str(amount)) * Decimal("100000000")).to_integral_exact())
 
 
+def spend_single_utxo(datadir: str, audited: str, addr: str, sink_addr: str, send_btc: float) -> str:
+    unspent = json.loads(
+        cli(datadir, "listunspent", "1", "9999999", json.dumps([addr]), wallet=audited)
+    )
+    utxo = unspent[0]
+    raw_tx = cli(
+        datadir,
+        "createrawtransaction",
+        json.dumps([{"txid": utxo["txid"], "vout": utxo["vout"]}]),
+        json.dumps([{sink_addr: send_btc}]),
+        wallet=audited,
+    )
+    signed = json.loads(cli(datadir, "signrawtransactionwithwallet", raw_tx, wallet=audited))
+    return cli(datadir, "sendrawtransaction", signed["hex"], wallet=audited)
+
+
 def main() -> None:
     datadir = tempfile.mkdtemp(prefix="pv2027_regtest_")
     out_dir = Path("output/regtest")
@@ -75,39 +91,31 @@ def main() -> None:
         taproot_addr = cli(datadir, "getnewaddress", "", "bech32m", wallet=audited)
         fresh_p2wpkh = cli(datadir, "getnewaddress", "", "bech32", wallet=audited)
         reused_p2wpkh = cli(datadir, "getnewaddress", "", "bech32", wallet=audited)
+        reused_p2pkh = cli(datadir, "getnewaddress", "", "legacy", wallet=audited)
         sink_addr = cli(datadir, "getnewaddress", "", "bech32", wallet=funder)
 
-        # Funder funds all three audited addresses
+        # Fund all four audited addresses
         cli(datadir, "sendtoaddress", taproot_addr, "1.5", wallet=funder)
         cli(datadir, "sendtoaddress", fresh_p2wpkh, "0.5", wallet=funder)
         cli(datadir, "sendtoaddress", reused_p2wpkh, "1.0", wallet=funder)
+        cli(datadir, "sendtoaddress", reused_p2pkh, "0.4", wallet=funder)
         cli(datadir, "generatetoaddress", "1", miner_addr, wallet=funder)
 
-        # Audited wallet spends ONLY reused_p2wpkh to reveal its public key on-chain
-        unspent = json.loads(
-            cli(datadir, "listunspent", "1", "9999999", json.dumps([reused_p2wpkh]), wallet=audited)
-        )
-        utxo_to_spend = unspent[0]
-        raw_tx = cli(
-            datadir,
-            "createrawtransaction",
-            json.dumps([{"txid": utxo_to_spend["txid"], "vout": utxo_to_spend["vout"]}]),
-            json.dumps([{sink_addr: 0.9999}]),
-            wallet=audited,
-        )
-        signed = json.loads(cli(datadir, "signrawtransactionwithwallet", raw_tx, wallet=audited))
-        spend_txid = cli(datadir, "sendrawtransaction", signed["hex"], wallet=audited)
+        # Spend from both reused addresses to reveal their public keys
+        p2wpkh_spend_txid = spend_single_utxo(datadir, audited, reused_p2wpkh, sink_addr, 0.9999)
+        p2pkh_spend_txid = spend_single_utxo(datadir, audited, reused_p2pkh, sink_addr, 0.3999)
         cli(datadir, "generatetoaddress", "1", miner_addr, wallet=funder)
 
-        # Funder re-funds reused_p2wpkh after its key was already revealed
+        # Re-fund both reused addresses
         cli(datadir, "sendtoaddress", reused_p2wpkh, "0.75", wallet=funder)
+        cli(datadir, "sendtoaddress", reused_p2pkh, "0.25", wallet=funder)
         cli(datadir, "generatetoaddress", "1", miner_addr, wallet=funder)
 
-        # Export UTXO snapshot via scantxoutset
         scan_objects = [
             f"addr({taproot_addr})",
             f"addr({fresh_p2wpkh})",
             f"addr({reused_p2wpkh})",
+            f"addr({reused_p2pkh})",
         ]
         scan = json.loads(cli(datadir, "scantxoutset", "start", json.dumps(scan_objects)))
         block_height = int(cli(datadir, "getblockcount"))
@@ -127,6 +135,9 @@ def main() -> None:
             elif spk.startswith("0014") and len(spk) == 44:
                 entry["script_type"] = "p2wpkh"
                 entry["pubkey_hash"] = spk[4:]
+            elif spk.startswith("76a914") and spk.endswith("88ac") and len(spk) == 50:
+                entry["script_type"] = "p2pkh"
+                entry["pubkey_hash"] = spk[6:-4]
             else:
                 entry["script_type"] = "unknown_script"
             utxos.append(entry)
@@ -137,12 +148,19 @@ def main() -> None:
             "utxos": utxos,
         }
 
-        spend_tx = json.loads(cli(datadir, "getrawtransaction", spend_txid, "true"))
-        revealed_pubkey = spend_tx["vin"][0]["txinwitness"][1]
+        p2wpkh_tx = json.loads(cli(datadir, "getrawtransaction", p2wpkh_spend_txid, "true"))
+        p2wpkh_pubkey = p2wpkh_tx["vin"][0]["txinwitness"][1]
+
+        p2pkh_tx = json.loads(cli(datadir, "getrawtransaction", p2pkh_spend_txid, "true"))
+        p2pkh_pubkey = p2pkh_tx["vin"][0]["scriptSig"]["asm"].split()[-1]
+
         history = {
             "history_scope": f"regtest_tx_history_heights_0_to_{block_height}",
             "history_complete": True,
-            "revealed_spends": [{"txid": spend_txid, "pubkey": revealed_pubkey}],
+            "revealed_spends": [
+                {"txid": p2wpkh_spend_txid, "pubkey": p2wpkh_pubkey},
+                {"txid": p2pkh_spend_txid, "pubkey": p2pkh_pubkey},
+            ],
         }
 
         snapshot_path = out_dir / "regtest_snapshot.json"
