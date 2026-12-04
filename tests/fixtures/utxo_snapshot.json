@@ -1,0 +1,33 @@
+{
+  "block_height": 870000,
+  "block_hash": "00000000000000000001a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7",
+  "utxos": [
+    {
+      "txid": "aaaa000000000000000000000000000000000000000000000000000000000001",
+      "vout": 0,
+      "script_type": "p2tr",
+      "amount_sats": 150000000,
+      "output_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    },
+    {
+      "txid": "bbbb000000000000000000000000000000000000000000000000000000000002",
+      "vout": 1,
+      "script_type": "p2wpkh",
+      "amount_sats": 50000000,
+      "pubkey_hash": "06afd46bcdfd22ef94ac122aa11f241244a37ecc"
+    },
+    {
+      "txid": "cccc000000000000000000000000000000000000000000000000000000000003",
+      "vout": 0,
+      "script_type": "p2wpkh",
+      "amount_sats": 75000000,
+      "pubkey_hash": "751e76e8199196d454941c45d1b3a323f1433bd6"
+    },
+    {
+      "txid": "dddd000000000000000000000000000000000000000000000000000000000004",
+      "vout": 2,
+      "script_type": "p2sh_custom",
+      "amount_sats": 25000000
+    }
+  ]
+}

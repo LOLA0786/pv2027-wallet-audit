@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pv2027-wallet-audit"
+version = "0.1.0"
+description = "Read-only Bitcoin wallet public-key exposure audit CLI"
+requires-python = ">=3.10"
+
+[project.scripts]
+pv2027-audit = "pv2027.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
